@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>球體截面模擬器 - 互動教學</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Noto Sans TC', sans-serif; background-color: #111; color: white; }
+        #canvas-container { width: 100vw; height: 100vh; position: absolute; top: 0; left: 0; z-index: 1; }
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            width: 280px;
+            background: rgba(30, 30, 30, 0.9);
+            backdrop-filter: blur(10px);
+            padding: 20px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 10;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+        }
+        .slider-container { margin-bottom: 5px; }
+        input[type=range] {
+            width: 100%;
+            cursor: pointer;
+            accent-color: #ef4444;
+            height: 6px;
+            border-radius: 3px;
+        }
+        #view-2d {
+            width: 100%;
+            height: 180px;
+            background: #222;
+            border-radius: 8px;
+            margin-top: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            border: 1px solid #444;
+            position: relative;
+            overflow: hidden;
+        }
+        /* 改回圓形樣式 */
+        .circle-2d {
+            background-color: #ff0000;
+            border-radius: 50%; /* 圓形 */
+            box-shadow: 0 0 10px rgba(255, 0, 0, 0.5);
+            transition: width 0.05s, height 0.05s;
+        }
+        .instruction {
+            font-size: 0.8rem;
+            color: #9ca3af;
+            margin-top: 15px;
+            text-align: center;
+            border-top: 1px solid #444;
+            padding-top: 10px;
+        }
+    </style>
+    <!-- Import Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+</head>
+<body>
+
+    <!-- 3D Canvas -->
+    <div id="canvas-container"></div>
+
+    <!-- UI Panel -->
+    <div id="ui-container">
+        <h2 class="text-xl font-bold mb-4 text-center border-b border-gray-600 pb-2">球體截面模擬器</h2>
+        
+        <div class="slider-container">
+            <label for="heightSlider" class="block mb-3 text-sm font-medium text-gray-300">拖曳調整截面高度</label>
+            <input type="range" id="heightSlider" min="0" max="10" step="0.05" value="5">
+        </div>
+
+        <!-- 2D Visualization Box -->
+        <div id="view-2d">
+            <div id="shape2d" class="circle-2d" style="width: 50px; height: 50px;"></div>
+            <span style="position: absolute; bottom: 8px; right: 10px; font-size: 11px; color: #888;">截面形狀 (俯視)</span>
+        </div>
+
+        <p class="instruction">
+            <span class="inline-block mr-1">💡</span> 左右拖曳滑桿移動切割平面<br>
+            左鍵旋轉視角 · 右鍵平移
+        </p>
+    </div>
+
+    <script>
+        // --- 變數宣告 ---
+        let scene, camera, renderer, controls;
+        let sphereMesh, intersectionMesh, cutPlaneMesh;
+        const SPHERE_RADIUS = 5;
+        const TOTAL_HEIGHT = 10;
+        
+        // --- 初始化 Three.js 場景 ---
+        function init() {
+            // 1. 創建場景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x1a1a1a);
+            scene.fog = new THREE.Fog(0x1a1a1a, 20, 80);
+
+            // 2. 設置相機
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(12, 12, 12);
+            camera.lookAt(0, 5, 0);
+
+            // 3. 渲染器
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.sortObjects = true;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 4. 控制器
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.target.set(0, 5, 0);
+
+            // 5. 燈光
+            const ambientLight = new THREE.AmbientLight(0x404040, 1.5);
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+            dirLight.position.set(10, 20, 10);
+            scene.add(dirLight);
+
+            const backLight = new THREE.DirectionalLight(0x6666ff, 0.5);
+            backLight.position.set(-10, 5, -10);
+            scene.add(backLight);
+
+            // 6. 地板網格
+            const gridHelper = new THREE.GridHelper(30, 30, 0x444444, 0x222222);
+            scene.add(gridHelper);
+
+            // --- 建立物件 ---
+            createObjects();
+
+            // --- 事件監聽 ---
+            window.addEventListener('resize', onWindowResize);
+            document.getElementById('heightSlider').addEventListener('input', updateSection);
+
+            // 初始更新
+            updateSection();
+            
+            animate();
+        }
+
+        function createObjects() {
+            // --- 1. 球體 (半透明玻璃質感) ---
+            const geometry = new THREE.SphereGeometry(SPHERE_RADIUS, 64, 64);
+            
+            const material = new THREE.MeshPhongMaterial({
+                color: 0x3b82f6,      // 藍色
+                transparent: true,
+                opacity: 0.5,         // 半透明
+                side: THREE.DoubleSide,
+                shininess: 100,
+                depthWrite: false
+            });
+
+            sphereMesh = new THREE.Mesh(geometry, material);
+            sphereMesh.position.y = SPHERE_RADIUS; // 中心在 y=5，使其剛好放在地面上
+            sphereMesh.renderOrder = 2;
+            
+            scene.add(sphereMesh);
+
+            // --- 2. 切割平面 (方形) ---
+            const planeSize = 14; 
+            const planeGeo = new THREE.PlaneGeometry(planeSize, planeSize);
+            const planeMat = new THREE.MeshPhongMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 0.2,
+                side: THREE.DoubleSide,
+                depthWrite: false
+            });
+            
+            cutPlaneMesh = new THREE.Mesh(planeGeo, planeMat);
+            cutPlaneMesh.rotation.x = -Math.PI / 2; // 水平
+            cutPlaneMesh.position.y = 5;
+            
+            // 邊框
+            const edges = new THREE.EdgesGeometry(planeGeo);
+            const lineMat = new THREE.LineBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.5 });
+            const planeEdges = new THREE.LineSegments(edges, lineMat);
+            cutPlaneMesh.add(planeEdges);
+
+            scene.add(cutPlaneMesh);
+
+            // --- 3. 截面圓形 (紅色高亮) ---
+            const circleGeo = new THREE.CircleGeometry(1, 64);
+            const circleMat = new THREE.MeshBasicMaterial({
+                color: 0xff0000,
+                side: THREE.DoubleSide,
+                depthTest: true
+            });
+
+            intersectionMesh = new THREE.Mesh(circleGeo, circleMat);
+            intersectionMesh.rotation.x = -Math.PI / 2;
+            intersectionMesh.position.y = 5;
+            intersectionMesh.position.y += 0.01; // 防閃爍
+            
+            scene.add(intersectionMesh);
+            
+            // 加入白色外圈
+            const ringGeo = new THREE.RingGeometry(0.95, 1, 64);
+            const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+            const ring = new THREE.Mesh(ringGeo, ringMat);
+            intersectionMesh.add(ring);
+        }
+
+        function updateSection() {
+            const slider = document.getElementById('heightSlider');
+            let h = parseFloat(slider.value);
+            
+            h = Math.min(Math.max(0, h), TOTAL_HEIGHT);
+
+            // 1. 移動切割平面
+            cutPlaneMesh.position.y = h;
+
+            // 2. 移動截面
+            intersectionMesh.position.y = h + 0.01;
+
+            // 3. 計算球體截面半徑
+            // 球心在 y = 5 (SPHERE_RADIUS)
+            // 距離 d = |h - R|
+            // 截面半徑 r = sqrt(R^2 - d^2)
+            const distFromCenter = Math.abs(h - SPHERE_RADIUS);
+            
+            // 使用 Math.max(0, ...) 防止浮點數誤差導致負數
+            let r = Math.sqrt(Math.max(0, Math.pow(SPHERE_RADIUS, 2) - Math.pow(distFromCenter, 2)));
+            
+            const displayR = Math.max(0.001, r);
+
+            // 4. 更新截面大小
+            intersectionMesh.scale.set(displayR, displayR, 1);
+
+            // 5. 更新 2D 視圖
+            // 2D 視窗最大寬度 150px
+            // 球的最大直徑為 2 * SPHERE_RADIUS (10)
+            const maxDiameterPx = 150;
+            const scaleFactor = maxDiameterPx / (SPHERE_RADIUS * 2);
+            const currentDiameterPx = (r * 2) * scaleFactor;
+
+            const shape2d = document.getElementById('shape2d');
+            shape2d.style.width = `${currentDiameterPx}px`;
+            shape2d.style.height = `${currentDiameterPx}px`;
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        init();
+
+    </script>
+</body>
+</html>
